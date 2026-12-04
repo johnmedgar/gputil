@@ -111,7 +111,8 @@ def _run_nvidia_smi() -> str | None:
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.decode("utf-8")
+    # Undecodable bytes only occur in non-GPU lines, which parsing skips.
+    return result.stdout.decode("utf-8", errors="replace")
 
 
 def _find_nvidia_smi() -> str:
@@ -122,7 +123,7 @@ def _find_nvidia_smi() -> str:
     if nvidia_smi is not None:
         return nvidia_smi
     return (
-        f"{os.environ['systemdrive']}"
+        f"{os.environ.get('SystemDrive', 'C:')}"
         "\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe"
     )
 

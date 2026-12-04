@@ -137,6 +137,14 @@ class TestRunNvidiaSmi:
 
         assert expected == core.CREATION_FLAGS
 
+    def test_undecodable_bytes_are_replaced(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression (issues.md #16): non-UTF-8 output raised."""
+        patch_run(monkeypatch, stdout=b"Warnung: \xfcberhitzt\n0, GPU-x\n")
+
+        assert core._run_nvidia_smi() == "Warnung: �berhitzt\n0, GPU-x\n"
+
     def test_nonzero_exit_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Upstream #26, #55: e.g. exit 9 when the driver is unreachable."""
         patch_run(monkeypatch, stdout=b"NVIDIA-SMI has failed", returncode=9)
@@ -188,10 +196,22 @@ class TestFindNvidiaSmi:
     ) -> None:
         monkeypatch.setattr(platform, "system", lambda: "Windows")
         monkeypatch.setattr(shutil, "which", lambda _: None)
-        monkeypatch.setenv("systemdrive", "D:")
+        monkeypatch.setenv("SystemDrive", "D:")
 
         assert core._find_nvidia_smi() == (
             r"D:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+        )
+
+    def test_windows_fallback_without_system_drive(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression (issues.md #15): a missing SystemDrive raised KeyError."""
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+        monkeypatch.setattr(shutil, "which", lambda _: None)
+        monkeypatch.delenv("SystemDrive", raising=False)
+
+        assert core._find_nvidia_smi() == (
+            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
         )
 
 
