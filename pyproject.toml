@@ -1,13 +1,27 @@
 [project]
 name = "gputil"
 version = "1.4.0"
-description = "GPUtil is a Python module for getting the GPU status from NVIDA GPUs using nvidia-smi. A modernized version of a package developed by Anders Krogh Mortensen (github.com/anderskm/gputil)."
+description = "GPUtil is a Python module for getting the GPU status from NVIDIA GPUs using nvidia-smi. A modernized version of a package developed by Anders Krogh Mortensen (github.com/anderskm/gputil)."
 readme = "README.md"
 authors = [
     { name = "johnmedgar", email = "edgarjohnmichael@gmail.com" }
 ]
 requires-python = ">=3.12"
+license = "MIT"
 license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Monitoring",
+]
 
 dependencies = []
 
@@ -21,3 +35,17 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 88
+
+[tool.mypy]
+files = ["src", "tests"]
+strict = true
+
+# TODO: Remove once the legacy module is fully typed (modernization Phase 3).
+[[tool.mypy.overrides]]
+module = "gputil.GPUtil"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
