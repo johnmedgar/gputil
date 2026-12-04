@@ -96,8 +96,8 @@ class TestGetAvailable:
 
         assert gputil.getAvailable() == []
 
-    @pytest.mark.xfail(reason="issues.md #10: invalid order silently ignored")
     def test_rejects_unknown_order(self, fake_smi: SetSmiOutput) -> None:
+        """Regression (issues.md #10): typos were silently ignored."""
         fake_smi(smi_output(*ROWS))
 
         with pytest.raises(ValueError, match="order"):
@@ -132,15 +132,15 @@ class TestGetFirstAvailable:
             "Attempting (1/1) to locate available GPU.\nGPU [0] located!\n"
         )
 
-    @pytest.mark.xfail(raises=UnboundLocalError, reason="issues.md #4")
     def test_rejects_non_positive_attempts(self, fake_smi: SetSmiOutput) -> None:
+        """Regression (issues.md #4): raised UnboundLocalError."""
         fake_smi(smi_output(smi_row(0)))
 
         with pytest.raises(ValueError, match="attempts"):
             gputil.getFirstAvailable(attempts=0)
 
-    @pytest.mark.xfail(raises=TypeError, reason="issues.md #9")
     def test_accepts_memory_free(self, fake_smi: SetSmiOutput) -> None:
+        """Regression (issues.md #9): memoryFree was not supported."""
         fake_smi(smi_output(smi_row(0, mem_free="400"), smi_row(1)))
 
-        assert gputil.getFirstAvailable(memoryFree=500) == [1]  # type: ignore[call-arg]
+        assert gputil.getFirstAvailable(memoryFree=500) == [1]

@@ -1,11 +1,12 @@
+import csv
 import math
 import os
 import platform
 import random
 import shutil
+import subprocess
 import sys
 import time
-from subprocess import PIPE, Popen
 
 
 class GPU:
@@ -27,7 +28,9 @@ class GPU:
         self.id = ID
         self.uuid = uuid
         self.load = load
-        self.memoryUtil = float(memoryUsed) / float(memoryTotal)
+        self.memoryUtil = (
+            float(memoryUsed) / float(memoryTotal) if memoryTotal else float("nan")
+        )
         self.memoryTotal = memoryTotal
         self.memoryUsed = memoryUsed
         self.memoryFree = memoryFree
@@ -47,10 +50,29 @@ def safeFloatCast(strNumber):
     return number
 
 
-NVIDIA_SMI_QUERY = (
-    "index,uuid,utilization.gpu,memory.total,memory.used,memory.free,"
-    "driver_version,name,gpu_serial,display_active,display_mode,temperature.gpu"
+NVIDIA_SMI_FIELDS = (
+    "index",
+    "uuid",
+    "utilization.gpu",
+    "memory.total",
+    "memory.used",
+    "memory.free",
+    "driver_version",
+    "name",
+    "gpu_serial",
+    "display_active",
+    "display_mode",
+    "temperature.gpu",
 )
+NVIDIA_SMI_QUERY = ",".join(NVIDIA_SMI_FIELDS)
+NVIDIA_SMI_TIMEOUT = 10.0
+"""Seconds to wait for nvidia-smi before treating it as failed."""
+
+# Stop nvidia-smi from flashing a console window in Windows GUI apps.
+if sys.platform == "win32":
+    CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
+else:
+    CREATION_FLAGS = 0
 
 
 def getGPUs() -> list[GPU]:
@@ -66,23 +88,24 @@ def getGPUs() -> list[GPU]:
 
 def _run_nvidia_smi() -> str | None:
     """Run the nvidia-smi GPU query; return its stdout, or None on failure."""
-    nvidia_smi = _find_nvidia_smi()
-    # TODO: Bare except swallows KeyboardInterrupt; no timeout (issues #5, #6).
+    command = [
+        _find_nvidia_smi(),
+        f"--query-gpu={NVIDIA_SMI_QUERY}",
+        "--format=csv,noheader,nounits",
+    ]
     try:
-        p = Popen(
-            [
-                nvidia_smi,
-                f"--query-gpu={NVIDIA_SMI_QUERY}",
-                "--format=csv,noheader,nounits",
-            ],
-            stdout=PIPE,
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            timeout=NVIDIA_SMI_TIMEOUT,
+            creationflags=CREATION_FLAGS,
+            check=False,
         )
-        stdout, _ = p.communicate()
-    except:  # noqa: E722
+    except (OSError, subprocess.SubprocessError):
         return None
-    if p.returncode != 0:
+    if result.returncode != 0:
         return None
-    return stdout.decode("UTF-8")
+    return result.stdout.decode("utf-8")
 
 
 def _find_nvidia_smi() -> str:
@@ -99,55 +122,53 @@ def _find_nvidia_smi() -> str:
 
 
 def _parse_gpus(output: str) -> list[GPU]:
-    """Parse nvidia-smi CSV output (no header, no units) into `GPU` objects."""
-    # TODO: Fragile parsing; see issue #7.
-    lines = output.split(os.linesep)
-    numDevices = len(lines) - 1
-    GPUs: list[GPU] = []
-    for g in range(numDevices):
-        vals = lines[g].split(", ")
-        for i in range(12):
-            if i == 0:
-                deviceIds = int(vals[i])
-            elif i == 1:
-                uuid = vals[i]
-            elif i == 2:
-                gpuUtil = safeFloatCast(vals[i]) / 100
-            elif i == 3:
-                memTotal = safeFloatCast(vals[i])
-            elif i == 4:
-                memUsed = safeFloatCast(vals[i])
-            elif i == 5:
-                memFree = safeFloatCast(vals[i])
-            elif i == 6:
-                driver = vals[i]
-            elif i == 7:
-                gpu_name = vals[i]
-            elif i == 8:
-                serial = vals[i]
-            elif i == 9:
-                display_active = vals[i]
-            elif i == 10:
-                display_mode = vals[i]
-            elif i == 11:
-                temp_gpu = safeFloatCast(vals[i])
-        GPUs.append(
-            GPU(
-                deviceIds,
-                uuid,
-                gpuUtil,
-                memTotal,
-                memUsed,
-                memFree,
-                driver,
-                gpu_name,
-                serial,
-                display_mode,
-                display_active,
-                temp_gpu,
-            )
-        )
-    return GPUs
+    """Parse nvidia-smi CSV output (no header, no units) into `GPU` objects.
+
+    Lines that are not complete GPU rows (e.g. warnings) are skipped.
+    """
+    rows = csv.reader(output.splitlines(), skipinitialspace=True)
+    return [_parse_gpu_row(row) for row in rows if _is_gpu_row(row)]
+
+
+def _is_gpu_row(row: list[str]) -> bool:
+    """Return whether a CSV row has every queried field and a numeric index."""
+    return len(row) == len(NVIDIA_SMI_FIELDS) and row[0].isdigit()
+
+
+def _parse_gpu_row(row: list[str]) -> GPU:
+    """Build a `GPU` from one row whose fields follow `NVIDIA_SMI_FIELDS`."""
+    (
+        index,
+        uuid,
+        utilization,
+        memory_total,
+        memory_used,
+        memory_free,
+        driver,
+        name,
+        serial,
+        display_active,
+        display_mode,
+        temperature,
+    ) = row
+    return GPU(
+        int(index),
+        uuid,
+        safeFloatCast(utilization) / 100,
+        safeFloatCast(memory_total),
+        safeFloatCast(memory_used),
+        safeFloatCast(memory_free),
+        driver,
+        name,
+        serial,
+        display_mode,
+        display_active,
+        safeFloatCast(temperature),
+    )
+
+
+ORDERS = ("first", "last", "random", "load", "memory")
+"""Valid values for the `order` argument of `getAvailable`."""
 
 
 def getAvailable(
@@ -168,6 +189,8 @@ def getAvailable(
     #    memory --> select the GPU with the most memory available
     # limit = 1 (DEFAULT), 2, ..., Inf
     #     Limit sets the upper limit for the number of GPUs to return. E.g. if limit = 2, but only one is available, only one is returned.
+    if order not in ORDERS:
+        raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
 
     # Get device IDs, load and memory usage
     GPUs = getGPUs()
@@ -258,14 +281,10 @@ def getFirstAvailable(
     includeNan=False,
     excludeID=[],
     excludeUUID=[],
+    memoryFree=0,
 ) -> list[int]:
-    # GPUs = getGPUs()
-    # firstAvailableGPU = np.NaN
-    # for i in range(len(GPUs)):
-    #    if (GPUs[i].load < maxLoad) & (GPUs[i].memory < maxMemory):
-    #        firstAvailableGPU = GPUs[i].id
-    #        break
-    # return firstAvailableGPU
+    if attempts < 1:
+        raise ValueError(f"attempts must be at least 1, got {attempts}")
     for i in range(attempts):
         if verbose:
             print(
@@ -281,30 +300,25 @@ def getFirstAvailable(
             limit=1,
             maxLoad=maxLoad,
             maxMemory=maxMemory,
+            memoryFree=memoryFree,
             includeNan=includeNan,
             excludeID=excludeID,
             excludeUUID=excludeUUID,
         )
-        # If an available GPU was found, break for loop.
         if available:
             if verbose:
                 print("GPU " + str(available) + " located!")
-            break
+            return available
         # If this is not the last attempt, sleep for 'interval' seconds
         if i != attempts - 1:
             time.sleep(interval)
-    # Check if an GPU was found, or if the attempts simply ran out. Throw error, if no GPU was found
-    if not (available):
-        raise RuntimeError(
-            "Could not find an available GPU after "
-            + str(attempts)
-            + " attempts with "
-            + str(interval)
-            + " seconds interval."
-        )
-
-    # Return found GPU
-    return available
+    raise RuntimeError(
+        "Could not find an available GPU after "
+        + str(attempts)
+        + " attempts with "
+        + str(interval)
+        + " seconds interval."
+    )
 
 
 def showUtilization(all=False, attrList=None, useOldCode=False) -> None:

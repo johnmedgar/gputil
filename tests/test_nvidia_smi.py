@@ -1,9 +1,10 @@
 """Tests for locating, running and parsing nvidia-smi (no GPU required)."""
 
 import math
-import os
 import platform
 import shutil
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -12,36 +13,27 @@ from helpers import SetSmiOutput, smi_output, smi_row
 import gputil
 import gputil.GPUtil as core
 
-
-class FakePopen:
-    """Stand-in for `subprocess.Popen` returning canned output."""
-
-    def __init__(self, stdout: bytes, returncode: int) -> None:
-        self._stdout = stdout
-        self.returncode = returncode
-
-    def communicate(self) -> tuple[bytes, None]:
-        """Return the canned stdout and no stderr."""
-        return self._stdout, None
+CREATE_NO_WINDOW = 0x08000000
+"""Win32 process creation flag that suppresses the console window."""
 
 
-def patch_popen(
+def patch_run(
     monkeypatch: pytest.MonkeyPatch,
     *,
     stdout: bytes = b"",
     returncode: int = 0,
     error: BaseException | None = None,
-) -> list[list[str]]:
-    """Replace `Popen` in the module; return the list of recorded commands."""
-    calls: list[list[str]] = []
+) -> list[tuple[list[str], dict[str, Any]]]:
+    """Replace `subprocess.run`; return the recorded (command, kwargs) calls."""
+    calls: list[tuple[list[str], dict[str, Any]]] = []
 
-    def fake(cmd: list[str], **_: Any) -> FakePopen:
-        calls.append(cmd)
+    def fake(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((cmd, kwargs))
         if error is not None:
             raise error
-        return FakePopen(stdout, returncode)
+        return subprocess.CompletedProcess(cmd, returncode, stdout)
 
-    monkeypatch.setattr(core, "Popen", fake)
+    monkeypatch.setattr(subprocess, "run", fake)
     return calls
 
 
@@ -83,22 +75,33 @@ class TestParseGpus:
     def test_empty_output_gives_no_gpus(self) -> None:
         assert core._parse_gpus("") == []
 
-    @pytest.mark.xfail(reason="issues.md #7: last row dropped without newline")
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_accepts_any_line_ending(self, newline: str) -> None:
+        output = newline.join([smi_row(0), smi_row(1), ""])
+
+        assert [gpu.id for gpu in core._parse_gpus(output)] == [0, 1]
+
     def test_output_without_trailing_newline(self) -> None:
+        """Regression (issues.md #7): the last row was dropped."""
         output = smi_output(smi_row(0), smi_row(1)).rstrip()
 
         assert len(core._parse_gpus(output)) == 2
 
-    @pytest.mark.xfail(raises=ValueError, reason="issues.md #7: non-data lines")
-    def test_skips_warning_lines(self) -> None:
-        output = smi_output(
-            "WARNING: infoROM is corrupted at gpu 0000:01:00.0", smi_row(0)
-        )
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "WARNING: infoROM is corrupted at gpu 0000:01:00.0",
+            "No devices were found",
+        ],
+    )
+    def test_skips_non_gpu_lines(self, message: str) -> None:
+        """Regression (issues.md #7, upstream #41, #46): non-data lines crashed."""
+        output = smi_output(message, smi_row(0))
 
         assert [gpu.id for gpu in core._parse_gpus(output)] == [0]
 
-    @pytest.mark.xfail(raises=ZeroDivisionError, reason="issues.md #8")
     def test_zero_memory_total_gives_nan_memory_util(self) -> None:
+        """Regression (issues.md #8): raised ZeroDivisionError."""
         gpus = core._parse_gpus(smi_output(smi_row(mem_total="0")))
 
         assert math.isnan(gpus[0].memoryUtil)
@@ -107,35 +110,60 @@ class TestParseGpus:
 class TestRunNvidiaSmi:
     def test_returns_decoded_stdout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(core, "_find_nvidia_smi", lambda: "nvidia-smi")
-        calls = patch_popen(monkeypatch, stdout=b"0, GPU-x\n")
+        calls = patch_run(monkeypatch, stdout=b"0, GPU-x\n")
 
         assert core._run_nvidia_smi() == "0, GPU-x\n"
-        assert calls == [
-            [
-                "nvidia-smi",
-                f"--query-gpu={core.NVIDIA_SMI_QUERY}",
-                "--format=csv,noheader,nounits",
-            ]
+        [(command, _)] = calls
+        assert command == [
+            "nvidia-smi",
+            f"--query-gpu={core.NVIDIA_SMI_QUERY}",
+            "--format=csv,noheader,nounits",
         ]
+
+    def test_passes_timeout_and_creation_flags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression (issues.md #6, #12): no timeout; console window on Windows."""
+        calls = patch_run(monkeypatch)
+
+        core._run_nvidia_smi()
+
+        [(_, kwargs)] = calls
+        assert kwargs["timeout"] == core.NVIDIA_SMI_TIMEOUT
+        assert kwargs["creationflags"] == core.CREATION_FLAGS
+
+    def test_creation_flags_hide_console_only_on_windows(self) -> None:
+        expected = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+        assert expected == core.CREATION_FLAGS
 
     def test_nonzero_exit_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Upstream #26, #55: e.g. exit 9 when the driver is unreachable."""
-        patch_popen(monkeypatch, stdout=b"NVIDIA-SMI has failed", returncode=9)
+        patch_run(monkeypatch, stdout=b"NVIDIA-SMI has failed", returncode=9)
 
         assert core._run_nvidia_smi() is None
 
-    def test_missing_executable_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        "error",
+        [
+            FileNotFoundError("nvidia-smi"),
+            PermissionError("nvidia-smi"),
+            subprocess.TimeoutExpired("nvidia-smi", core.NVIDIA_SMI_TIMEOUT),
+        ],
+        ids=["missing", "not-executable", "timeout"],
+    )
+    def test_launch_failure_returns_none(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
     ) -> None:
-        patch_popen(monkeypatch, error=FileNotFoundError("nvidia-smi"))
+        patch_run(monkeypatch, error=error)
 
         assert core._run_nvidia_smi() is None
 
-    @pytest.mark.xfail(reason="issues.md #5: bare except swallows Ctrl+C")
     def test_keyboard_interrupt_propagates(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        patch_popen(monkeypatch, error=KeyboardInterrupt())
+        """Regression (issues.md #5): a bare except swallowed Ctrl+C."""
+        patch_run(monkeypatch, error=KeyboardInterrupt())
 
         with pytest.raises(KeyboardInterrupt):
             core._run_nvidia_smi()
@@ -178,8 +206,3 @@ class TestGetGpus:
         fake_smi(None)
 
         assert gputil.getGPUs() == []
-
-
-def test_smi_output_uses_platform_line_separator() -> None:
-    """The legacy parser splits on `os.linesep`; fixtures must match it."""
-    assert smi_output("a") == "a" + os.linesep
