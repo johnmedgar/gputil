@@ -20,6 +20,7 @@ def smi_row(
     mem_used: str = "0",
     mem_free: str = "1000",
     temp: str = "40",
+    name: str = "NVIDIA GeForce RTX 4090",
 ) -> str:
     """Return one CSV row in the field order of `NVIDIA_SMI_QUERY`."""
     return ", ".join(
@@ -31,7 +32,7 @@ def smi_row(
             mem_used,
             mem_free,
             "560.35.03",
-            "NVIDIA GeForce RTX 4090",
+            name,
             "[N/A]",
             "Disabled",
             "Enabled",

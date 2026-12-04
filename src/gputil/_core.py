@@ -9,8 +9,9 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 # --- Data model --------------------------------------------------------------
@@ -81,15 +82,21 @@ else:
     CREATION_FLAGS = 0
 
 
-def getGPUs() -> list[GPU]:
+def getGPUs(cudaVisible: bool = False) -> list[GPU]:
     """Return a `GPU` for each device reported by nvidia-smi.
 
     Returns an empty list if nvidia-smi is missing or fails.
+
+    Args:
+        cudaVisible: Only return the GPUs visible to CUDA under
+            `CUDA_VISIBLE_DEVICES`, in CUDA's order, with `id` set to the CUDA
+            device ordinal (e.g. for `torch.device(f"cuda:{gpu.id}")`).
     """
     output = _run_nvidia_smi()
     if output is None:
         return []
-    return _parse_gpus(output)
+    gpus = _parse_gpus(output)
+    return _cuda_visible_gpus(gpus) if cudaVisible else gpus
 
 
 def _run_nvidia_smi() -> str | None:
@@ -184,6 +191,68 @@ def _parse_float(text: str) -> float:
         return math.nan
 
 
+# --- CUDA visibility ---------------------------------------------------------
+
+CUDA_ORDER_WARNING = (
+    "CUDA_DEVICE_ORDER is not 'PCI_BUS_ID', so CUDA may number these differing "
+    "GPUs fastest-first rather than in nvidia-smi order. Set "
+    "CUDA_DEVICE_ORDER=PCI_BUS_ID for IDs that match CUDA."
+)
+
+
+def _cuda_visible_gpus(gpus: list[GPU]) -> list[GPU]:
+    """Apply `CUDA_VISIBLE_DEVICES`; warn if CUDA may order GPUs differently."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if _may_misorder(gpus, visible, os.environ.get("CUDA_DEVICE_ORDER")):
+        warnings.warn(CUDA_ORDER_WARNING, stacklevel=3)
+    return _apply_cuda_visible_devices(gpus, visible)
+
+
+def _apply_cuda_visible_devices(gpus: list[GPU], visible: str | None) -> list[GPU]:
+    """Return the GPUs CUDA would see, with `id` set to the CUDA ordinal.
+
+    Follows CUDA: devices are numbered in list order, and the first invalid
+    entry (unknown index, unknown or ambiguous UUID, MIG device or duplicate)
+    hides itself and every later entry. `None` (unset) shows every GPU.
+    """
+    if visible is None:
+        return gpus
+    selected: list[GPU] = []
+    for entry in visible.split(","):
+        gpu = _match_cuda_device(gpus, entry.strip())
+        if gpu is None or gpu in selected:
+            break
+        selected.append(gpu)
+    return [replace(gpu, id=ordinal) for ordinal, gpu in enumerate(selected)]
+
+
+def _match_cuda_device(gpus: list[GPU], entry: str) -> GPU | None:
+    """Return the GPU an entry names by index or by a unique UUID prefix."""
+    if entry.isdigit():
+        matches = [gpu for gpu in gpus if gpu.id == int(entry)]
+    elif entry.startswith("GPU-"):
+        matches = [gpu for gpu in gpus if gpu.uuid.startswith(entry)]
+    else:
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def _may_misorder(
+    gpus: list[GPU], visible: str | None, device_order: str | None
+) -> bool:
+    """Return whether CUDA ordinals may differ from nvidia-smi's PCI bus order.
+
+    CUDA numbers devices fastest-first unless `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+    That only matters when the GPUs differ and are referenced by index (or
+    `CUDA_VISIBLE_DEVICES` is unset); UUID entries are unambiguous.
+    """
+    if device_order == "PCI_BUS_ID" or len({gpu.name for gpu in gpus}) < 2:
+        return False
+    if visible is None:
+        return True
+    return any(entry.strip().isdigit() for entry in visible.split(","))
+
+
 # --- Selection ---------------------------------------------------------------
 
 Order = Literal["first", "last", "random", "load", "memory"]
@@ -209,6 +278,7 @@ def getFirstAvailable(
     excludeID: Collection[int] = (),
     excludeUUID: Collection[str] = (),
     memoryFree: float = 0,
+    cudaVisible: bool = False,
 ) -> list[int]:
     """Return a one-element list with the ID of the best available GPU.
 
@@ -233,6 +303,7 @@ def getFirstAvailable(
             includeNan=includeNan,
             excludeID=excludeID,
             excludeUUID=excludeUUID,
+            cudaVisible=cudaVisible,
         )
         if available:
             if verbose:
@@ -255,6 +326,7 @@ def getAvailable(
     includeNan: bool = False,
     excludeID: Collection[int] = (),
     excludeUUID: Collection[str] = (),
+    cudaVisible: bool = False,
 ) -> list[int]:
     """Return the IDs of available GPUs, ranked by `order`.
 
@@ -268,13 +340,15 @@ def getAvailable(
         includeNan: See `getAvailability`.
         excludeID: See `getAvailability`.
         excludeUUID: See `getAvailability`.
+        cudaVisible: Only consider GPUs visible to CUDA and return CUDA
+            device ordinals; see `getGPUs`.
 
     Raises:
         ValueError: If `order` is not one of `ORDERS`.
     """
     if order not in ORDERS:
         raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
-    gpus = getGPUs()
+    gpus = getGPUs(cudaVisible=cudaVisible)
     availability = getAvailability(
         gpus,
         maxLoad=maxLoad,
@@ -420,19 +494,22 @@ ALL_ATTRS: tuple[tuple[AttrSpec, ...], ...] = (
 
 
 def showUtilization(
-    all: bool = False, attrList: Sequence[Sequence[AttrSpec]] | None = None
+    all: bool = False,
+    attrList: Sequence[Sequence[AttrSpec]] | None = None,
+    cudaVisible: bool = False,
 ) -> None:
     """Print a table of GPU status.
 
     Args:
         all: Show every attribute (`ALL_ATTRS`); overrides `attrList`.
         attrList: Groups of columns to show; defaults to `DEFAULT_ATTRS`.
+        cudaVisible: Number and filter GPUs as CUDA does; see `getGPUs`.
     """
     if all:
         attrList = ALL_ATTRS
     elif attrList is None:
         attrList = DEFAULT_ATTRS
-    for line in _format_table(getGPUs(), attrList):
+    for line in _format_table(getGPUs(cudaVisible=cudaVisible), attrList):
         print(line)
 
 
