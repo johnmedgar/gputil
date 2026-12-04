@@ -1,0 +1,23 @@
+[project]
+name = "gputil"
+version = "1.4.0"
+description = "GPUtil is a Python module for getting the GPU status from NVIDA GPUs using nvidia-smi. A modernized version of a package developed by Anders Krogh Mortensen (github.com/anderskm/gputil)."
+readme = "README.md"
+authors = [
+    { name = "johnmedgar", email = "edgarjohnmichael@gmail.com" }
+]
+requires-python = ">=3.12"
+license-files = ["LICENSE"]
+
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
