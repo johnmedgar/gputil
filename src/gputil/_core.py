@@ -122,9 +122,11 @@ def _find_nvidia_smi() -> str:
     nvidia_smi = shutil.which("nvidia-smi")
     if nvidia_smi is not None:
         return nvidia_smi
-    return (
-        f"{os.environ.get('SystemDrive', 'C:')}"
-        "\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe"
+    # The separator makes the path absolute; os.path.join("C:", ...) would be
+    # relative to the current directory on drive C.
+    drive_root = os.environ.get("SystemDrive", "C:") + os.sep
+    return os.path.join(
+        drive_root, "Program Files", "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"
     )
 
 

@@ -5,6 +5,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from pathlib import PureWindowsPath
 from typing import Any
 
 import pytest
@@ -198,7 +199,7 @@ class TestFindNvidiaSmi:
         monkeypatch.setattr(shutil, "which", lambda _: None)
         monkeypatch.setenv("SystemDrive", "D:")
 
-        assert core._find_nvidia_smi() == (
+        assert PureWindowsPath(core._find_nvidia_smi()) == PureWindowsPath(
             r"D:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
         )
 
@@ -210,7 +211,7 @@ class TestFindNvidiaSmi:
         monkeypatch.setattr(shutil, "which", lambda _: None)
         monkeypatch.delenv("SystemDrive", raising=False)
 
-        assert core._find_nvidia_smi() == (
+        assert PureWindowsPath(core._find_nvidia_smi()) == PureWindowsPath(
             r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
         )
 
