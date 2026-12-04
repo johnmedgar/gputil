@@ -30,11 +30,14 @@ if you are migrating existing code.
 ## Installation
 
 This fork is not published on PyPI (the `gputil` name there is the unmaintained
-upstream package). Install it from Git with [uv](https://docs.astral.sh/uv/):
+upstream package). Install a tagged release from Git with
+[uv](https://docs.astral.sh/uv/):
 
 ```shell
-uv add "gputil @ git+https://github.com/johnmedgar/gputil"
+uv add "gputil @ git+https://github.com/johnmedgar/gputil@v2.0.0"
 ```
+
+To upgrade, replace `v2.0.0` with a later release tag.
 
 ## Quick start
 
