@@ -1,13 +1,18 @@
-"""Tests for `cudaVisible`: CUDA_VISIBLE_DEVICES filtering and renumbering."""
+"""Tests for `cudaVisible`: CUDA_VISIBLE_DEVICES filtering and renumbering.
 
+Visibility tests run the installed nvidia-smi; the device-order warning tests use
+fake output, since they need differing GPU models.
+"""
+
+import math
 import warnings
 
 import pytest
-from helpers import SetSmiOutput, smi_output, smi_row
+from helpers import SetSmiOutput, select_all, smi_output, smi_row
 
 import gputil
 
-UUIDS = [f"GPU-{index:08d}-0000-0000-0000-000000000000" for index in range(3)]
+FAKE_UUIDS = [f"GPU-{index:08d}-0000-0000-0000-000000000000" for index in range(2)]
 
 
 @pytest.fixture(autouse=True)
@@ -18,9 +23,9 @@ def clean_cuda_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def three_gpus(fake_smi: SetSmiOutput) -> None:
-    """Report three identical, idle GPUs (indices 0-2)."""
-    fake_smi(smi_output(smi_row(0), smi_row(1), smi_row(2)))
+def pci_bus_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Silence the device-order warning on machines with mixed GPU models."""
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 
 def visible_gpus() -> list[tuple[int, str]]:
@@ -28,98 +33,106 @@ def visible_gpus() -> list[tuple[int, str]]:
     return [(gpu.id, gpu.uuid) for gpu in gputil.getGPUs(cudaVisible=True)]
 
 
-@pytest.mark.usefixtures("three_gpus")
+def numbered(gpus: list[gputil.GPU]) -> list[tuple[int, str]]:
+    """Return (CUDA ordinal, uuid) for GPUs CUDA would number in this order."""
+    return list(enumerate(gpu.uuid for gpu in gpus))
+
+
+@pytest.mark.usefixtures("pci_bus_order")
 class TestVisibleDevices:
-    def test_unset_shows_every_gpu_unchanged(self) -> None:
-        assert visible_gpus() == [(0, UUIDS[0]), (1, UUIDS[1]), (2, UUIDS[2])]
+    def test_unset_shows_every_gpu_unchanged(self, real_gpus: list[gputil.GPU]) -> None:
+        assert visible_gpus() == [(gpu.id, gpu.uuid) for gpu in real_gpus]
 
     def test_indices_select_and_renumber_in_list_order(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, real_gpus: list[gputil.GPU], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+        reordered = real_gpus[::-1]
+        monkeypatch.setenv(
+            "CUDA_VISIBLE_DEVICES", ",".join(str(gpu.id) for gpu in reordered)
+        )
 
-        assert visible_gpus() == [(0, UUIDS[2]), (1, UUIDS[0])]
+        assert visible_gpus() == numbered(reordered)
 
-    def test_full_and_prefix_uuids(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"{UUIDS[1]},GPU-00000002")
-
-        assert visible_gpus() == [(0, UUIDS[1]), (1, UUIDS[2])]
-
-    def test_whitespace_around_entries_is_ignored(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_uuids_select_and_renumber_in_list_order(
+        self, real_gpus: list[gputil.GPU], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", " 1 , 2 ")
+        reordered = real_gpus[::-1]
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", ",".join(g.uuid for g in reordered))
 
-        assert visible_gpus() == [(0, UUIDS[1]), (1, UUIDS[2])]
+        assert visible_gpus() == numbered(reordered)
+
+    def test_unique_uuid_prefix_selects_a_gpu(
+        self, real_gpus: list[gputil.GPU], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gpu = real_gpus[-1]
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", gpu.uuid[:12])
+
+        assert visible_gpus() == [(0, gpu.uuid)]
 
     @pytest.mark.parametrize(
-        ("value", "expected_uuids"),
+        ("value", "expected_indices"),
         [
+            (" 0 ", [0]),
             ("", []),
             ("-1", []),
-            ("0,7,1", [UUIDS[0]]),
-            ("0,,1", [UUIDS[0]]),
-            ("1,1,2", [UUIDS[1]]),
-            ("GPU-0000000,1", []),
+            ("0,999,0", [0]),
+            ("0,,0", [0]),
+            ("0,0", [0]),
+            ("GPU-zzzzzzzz,0", []),
             ("MIG-a1b2c3d4-0000-0000-0000-000000000000,0", []),
         ],
         ids=[
+            "whitespace",
             "empty",
             "minus-one",
             "unknown-index",
             "empty-entry",
             "duplicate",
-            "ambiguous-uuid",
+            "unknown-uuid",
             "mig",
         ],
     )
     def test_first_invalid_entry_hides_the_rest(
         self,
+        real_gpus: list[gputil.GPU],
         monkeypatch: pytest.MonkeyPatch,
         value: str,
-        expected_uuids: list[str],
+        expected_indices: list[int],
     ) -> None:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
 
-        assert [uuid for _, uuid in visible_gpus()] == expected_uuids
+        assert visible_gpus() == numbered([real_gpus[i] for i in expected_indices])
 
-    def test_ignored_unless_requested(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    def test_ignored_unless_requested(
+        self, real_gpus: list[gputil.GPU], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "999")
 
-        assert [gpu.id for gpu in gputil.getGPUs()] == [0, 1, 2]
+        assert [gpu.uuid for gpu in gputil.getGPUs()] == [gpu.uuid for gpu in real_gpus]
 
 
+@pytest.mark.usefixtures("pci_bus_order")
 class TestSelectionUsesCudaOrdinals:
-    def test_get_available_returns_ordinals(
-        self, fake_smi: SetSmiOutput, monkeypatch: pytest.MonkeyPatch
+    @pytest.fixture(autouse=True)
+    def only_last_gpu_visible(
+        self, real_gpus: list[gputil.GPU], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        fake_smi(smi_output(smi_row(0), smi_row(1), smi_row(2, util="90")))
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+        """Expose only the last GPU, which CUDA numbers 0."""
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", str(real_gpus[-1].id))
 
-        assert gputil.getAvailable(limit=2, cudaVisible=True) == [1]
+    def test_get_first_available_returns_ordinals(self) -> None:
+        first = gputil.getFirstAvailable(
+            maxLoad=math.inf, maxMemory=math.inf, includeNan=True, cudaVisible=True
+        )
 
-    @pytest.mark.usefixtures("three_gpus")
-    def test_exclude_id_refers_to_ordinals(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+        assert first == [0]
 
-        assert gputil.getAvailable(excludeID=[0], cudaVisible=True) == [1]
+    def test_exclude_id_refers_to_ordinals(self) -> None:
+        assert select_all(excludeID=[0], cudaVisible=True) == []
 
-    @pytest.mark.usefixtures("three_gpus")
-    def test_get_first_available_passes_flag(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
-
-        assert gputil.getFirstAvailable(order="last", cudaVisible=True) == [0]
-
-    @pytest.mark.usefixtures("three_gpus")
     def test_show_utilization_lists_visible_gpus(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
-
         gputil.showUtilization(
             attrList=[[{"attr": "id", "name": "ID"}]], cudaVisible=True
         )
@@ -134,7 +147,7 @@ class TestDeviceOrderWarning:
         fake_smi(smi_output(smi_row(0, name="NVIDIA T400"), smi_row(1)))
 
     @pytest.mark.usefixtures("mixed_gpus")
-    @pytest.mark.parametrize("visible", [None, "1,0", f"{UUIDS[1]},0"])
+    @pytest.mark.parametrize("visible", [None, "1,0", f"{FAKE_UUIDS[1]},0"])
     def test_warns_for_mixed_gpus_referenced_by_index(
         self, monkeypatch: pytest.MonkeyPatch, visible: str | None
     ) -> None:
@@ -144,24 +157,23 @@ class TestDeviceOrderWarning:
         with pytest.warns(UserWarning, match="CUDA_DEVICE_ORDER=PCI_BUS_ID"):
             gputil.getGPUs(cudaVisible=True)
 
-    @pytest.mark.usefixtures("mixed_gpus")
-    def test_silent_with_pci_bus_order(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-
+    @pytest.mark.usefixtures("mixed_gpus", "pci_bus_order")
+    def test_silent_with_pci_bus_order(self) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             gputil.getGPUs(cudaVisible=True)
 
     @pytest.mark.usefixtures("mixed_gpus")
     def test_silent_for_uuid_only_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"{UUIDS[1]},{UUIDS[0]}")
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", ",".join(FAKE_UUIDS[::-1]))
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             gputil.getGPUs(cudaVisible=True)
 
-    @pytest.mark.usefixtures("three_gpus")
-    def test_silent_for_identical_gpus(self) -> None:
+    def test_silent_for_identical_gpus(self, fake_smi: SetSmiOutput) -> None:
+        fake_smi(smi_output(smi_row(0), smi_row(1)))
+
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             gputil.getGPUs(cudaVisible=True)

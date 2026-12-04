@@ -333,7 +333,9 @@ monitor.stop()
 
 ## Development
 
-The tests replace `nvidia-smi` with canned output, so they run without a GPU.
+Tests that read GPU state run the installed `nvidia-smi` and are skipped where
+it is missing. Tests that need exact values (thresholds, ordering, table
+formatting) use canned output and run without a GPU.
 
 ```shell
 uv sync

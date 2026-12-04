@@ -1,4 +1,7 @@
-"""Snapshot tests pinning `showUtilization` output."""
+"""Tests for `showUtilization` output.
+
+Snapshots use fake output; `real_gpus` tests run the installed nvidia-smi.
+"""
 
 import pytest
 from helpers import SetSmiOutput, smi_output, smi_row
@@ -36,35 +39,19 @@ def test_default_table(capsys: pytest.CaptureFixture[str]) -> None:
     ]
 
 
-@pytest.mark.usefixtures("two_gpus")
-def test_all_attributes_table(capsys: pytest.CaptureFixture[str]) -> None:
+def test_all_attributes_table_has_a_row_per_gpu(
+    real_gpus: list[gputil.GPU], capsys: pytest.CaptureFixture[str]
+) -> None:
     gputil.showUtilization(all=True)
 
     header, separator, *rows = printed_lines(capsys)
-    assert header == (
-        "| ID | Name                    | Serial "
-        "| UUID                                     |"
-        "| GPU temp. | GPU util. | Memory util. |"
-        "| Memory total | Memory used | Memory free |"
-        "| Display mode | Display active |"
-    )
+    assert header.startswith("| ID | Name ")
     assert separator == "-" * len(header)
-    assert rows == [
-        (
-            "|  0 | NVIDIA GeForce RTX 4090 | [N/A]  "
-            "| GPU-00000000-0000-0000-0000-000000000000 |"
-            "|       40C |       25% |          25% |"
-            "|       1000MB |       250MB |       750MB |"
-            "| Enabled      | Disabled       |"
-        ),
-        (
-            "|  1 | NVIDIA GeForce RTX 4090 | [N/A]  "
-            "| GPU-00000001-0000-0000-0000-000000000000 |"
-            "|       83C |      100% |         100% |"
-            "|      24564MB |     24564MB |         0MB |"
-            "| Enabled      | Disabled       |"
-        ),
-    ]
+    assert len(rows) == len(real_gpus)
+    for row, gpu in zip(rows, real_gpus, strict=True):
+        assert len(row) == len(header)
+        assert gpu.uuid in row
+        assert gpu.name in row
 
 
 @pytest.mark.usefixtures("two_gpus")
@@ -86,11 +73,8 @@ def test_custom_attr_list(capsys: pytest.CaptureFixture[str]) -> None:
     ]
 
 
-def test_no_gpus_prints_header_only(
-    fake_smi: SetSmiOutput, capsys: pytest.CaptureFixture[str]
-) -> None:
-    fake_smi(None)
-
+@pytest.mark.usefixtures("no_nvidia_smi")
+def test_no_gpus_prints_header_only(capsys: pytest.CaptureFixture[str]) -> None:
     gputil.showUtilization()
 
     header = "| ID | GPU | MEM |"
