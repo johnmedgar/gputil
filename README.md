@@ -44,8 +44,8 @@ Tested on CUDA driver version 390.77 Python 2.7 and 3.5.
    2. Start a python console by typing `python` in the terminal
    3. In the newly opened python console, type:
       ```python
-      import GPUtil
-      GPUtil.showUtilization()
+      import gputil
+      gputil.showUtilization()
       ```
    4. Your output should look something like following, depending on your number of GPUs and their current usage:
       ```
@@ -77,8 +77,8 @@ Tested on CUDA driver version 390.77 Python 2.7 and 3.5.
    2. Start a python console by typing `python` in the terminal
    3. In the newly opened python console, type:
       ```python
-      import GPUtil
-      GPUtil.showUtilization()
+      import gputil
+      gputil.showUtilization()
       ```
    4. Your output should look something like following, depending on your number of GPUs and their current usage:
       ```
@@ -92,7 +92,7 @@ Tested on CUDA driver version 390.77 Python 2.7 and 3.5.
 To include `GPUtil` in your Python code, all you hve to do is included it at the beginning of your script:
 
 ```python
-import GPUtil
+import gputil
 ```
 
 Once included all functions are available. The functions along with a short description of inputs, outputs and their functionality can be found in the following two sections.
@@ -208,14 +208,14 @@ Below is a minimum working example for selecting the first available GPU with GP
 ```python
 # Import caffe and GPUtil
 import caffe
-import GPUtil
+import gputil
 
 # Set CUDA_DEVICE_ORDER so the IDs assigned by CUDA match those from nvidia-smi
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
 # Get the first available GPU
-DEVICE_ID_LIST = GPUtil.getFirstAvailable()
-DEVICE_ID = DEVICE_ID_LIST[0] # grab first element from list
+DEVICE_ID_LIST = gputil.getFirstAvailable()
+DEVICE_ID = DEVICE_ID_LIST[0]  # grab first element from list
 
 # Select GPU mode
 caffe.set_mode_gpu()
@@ -241,14 +241,14 @@ To run the code, copy it into a new python file (e.g. `demo_tensorflow_gputil.py
 # Import os to set the environment variable CUDA_VISIBLE_DEVICES
 import os
 import tensorflow as tf
-import GPUtil
+import gputil
 
 # Set CUDA_DEVICE_ORDER so the IDs assigned by CUDA match those from nvidia-smi
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 
 # Get the first available GPU
-DEVICE_ID_LIST = GPUtil.getFirstAvailable()
-DEVICE_ID = DEVICE_ID_LIST[0] # grab first element from list
+DEVICE_ID_LIST = gputil.getFirstAvailable()
+DEVICE_ID = DEVICE_ID_LIST[0]  # grab first element from list
 
 # Set CUDA_VISIBLE_DEVICES to mask out all other GPUs than the first available device id
 os.environ["CUDA_VISIBLE_DEVICES"] = str(DEVICE_ID)
@@ -266,7 +266,7 @@ with tf.Session() as sess:
         # Declare two numbers and add them together in TensorFlow
         a = tf.constant(12)
         b = tf.constant(30)
-        result = sess.run(a+b)
+        result = sess.run(a + b)
         print('a+b=' + str(result))
 
 ```
@@ -352,26 +352,29 @@ a+b=42
 
 ### Monitor GPU in a separate thread
 If using GPUtil to monitor GPUs during training, it may show 0% utilization. A way around this is to use a separate monitoring thread.
+
 ```python
-import GPUtil
+import gputil
 from threading import Thread, Event
 import time
+
 
 class Monitor(Thread):
     def __init__(self, delay):
         super(Monitor, self).__init__()
         self.stopped = Event()
-        self.delay = delay # Time between calls to GPUtil
+        self.delay = delay  # Time between calls to GPUtil
         self.start()
 
     def run(self):
         while not self.stopped.is_set():
-            GPUtil.showUtilization()
+            gputil.showUtilization()
             time.sleep(self.delay)
 
     def stop(self):
         self.stopped.set()
-        
+
+
 # Instantiate monitor with a 10-second delay between updates
 monitor = Monitor(10)
 
