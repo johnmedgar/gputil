@@ -221,7 +221,7 @@ gputil.showUtilization(
 `nvidia-smi` numbers GPUs in PCI bus order. CUDA (and so PyTorch, TensorFlow,
 JAX, ...) may not:
 
-- By default CUDA numbers GPUs fastest first. Set
+- By default, CUDA numbers GPUs fastest first. Set
   `CUDA_DEVICE_ORDER=PCI_BUS_ID` (before your framework initializes CUDA) to use
   PCI bus order, like `nvidia-smi`.
 - `CUDA_VISIBLE_DEVICES` hides GPUs and renumbers the rest from 0.
