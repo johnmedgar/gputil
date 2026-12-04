@@ -4,6 +4,8 @@ from importlib.metadata import version
 
 from ._core import (
     GPU,
+    AttrSpec,
+    Order,
     getAvailability,
     getAvailable,
     getFirstAvailable,
@@ -15,6 +17,8 @@ __version__ = version("gputil")
 
 __all__ = [
     "GPU",
+    "AttrSpec",
+    "Order",
     "__version__",
     "getAvailability",
     "getAvailable",

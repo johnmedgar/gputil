@@ -39,10 +39,6 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 88
 
-[tool.ruff.lint.per-file-ignores]
-# TODO: Remove as the legacy module is cleaned up (modernization Phases 2-3).
-"src/gputil/_core.py" = ["B006", "F821", "N999", "SIM102", "SIM118", "UP036"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 xfail_strict = true
@@ -50,10 +46,3 @@ xfail_strict = true
 [tool.mypy]
 files = ["src", "tests"]
 strict = true
-
-# TODO: Remove once the legacy module is fully typed (modernization Phase 3).
-[[tool.mypy.overrides]]
-module = "gputil._core"
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-disallow_untyped_calls = false

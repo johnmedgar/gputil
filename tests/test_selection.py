@@ -1,5 +1,6 @@
 """Tests for GPU availability filtering and selection (no GPU required)."""
 
+import math
 import time
 
 import pytest
@@ -70,7 +71,7 @@ class TestGetAvailable:
         ],
     )
     def test_orders_available_gpus(
-        self, fake_smi: SetSmiOutput, order: str, expected: list[int]
+        self, fake_smi: SetSmiOutput, order: gputil.Order, expected: list[int]
     ) -> None:
         fake_smi(smi_output(*ROWS))
 
@@ -85,6 +86,13 @@ class TestGetAvailable:
         fake_smi(smi_output(*ROWS))
 
         assert gputil.getAvailable() == [0]
+
+    def test_infinite_limit_returns_every_available_gpu(
+        self, fake_smi: SetSmiOutput
+    ) -> None:
+        fake_smi(smi_output(*ROWS))
+
+        assert gputil.getAvailable(limit=math.inf) == [0, 1, 2]
 
     def test_skips_unavailable_gpus(self, fake_smi: SetSmiOutput) -> None:
         fake_smi(smi_output(BUSY_ROW, smi_row(1)))
@@ -101,7 +109,7 @@ class TestGetAvailable:
         fake_smi(smi_output(*ROWS))
 
         with pytest.raises(ValueError, match="order"):
-            gputil.getAvailable(order="memroy")
+            gputil.getAvailable(order="memroy")  # type: ignore[arg-type]
 
 
 class TestGetFirstAvailable:

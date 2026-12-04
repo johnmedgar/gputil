@@ -1,4 +1,4 @@
-"""Snapshot tests pinning `showUtilization` output before it is rewritten."""
+"""Snapshot tests pinning `showUtilization` output."""
 
 import pytest
 from helpers import SetSmiOutput, smi_output, smi_row
@@ -69,7 +69,7 @@ def test_all_attributes_table(capsys: pytest.CaptureFixture[str]) -> None:
 
 @pytest.mark.usefixtures("two_gpus")
 def test_custom_attr_list(capsys: pytest.CaptureFixture[str]) -> None:
-    attr_list = [
+    attr_list: list[list[gputil.AttrSpec]] = [
         [
             {"attr": "name", "name": "Name"},
             {"attr": "memoryFree", "name": "Free", "suffix": "MB", "precision": 0},
@@ -95,3 +95,13 @@ def test_no_gpus_prints_header_only(
 
     header = "| ID | GPU | MEM |"
     assert printed_lines(capsys) == [header, "-" * len(header)]
+
+
+@pytest.mark.usefixtures("two_gpus")
+def test_unformattable_value_raises_type_error() -> None:
+    attr_list: list[list[gputil.AttrSpec]] = [
+        [{"attr": "id", "name": "ID", "transform": lambda value: [value]}]
+    ]
+
+    with pytest.raises(TypeError, match="attribute 'ID'"):
+        gputil.showUtilization(attrList=attr_list)

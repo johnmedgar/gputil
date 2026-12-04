@@ -1,3 +1,5 @@
+"""Query NVIDIA GPU status via nvidia-smi and select available GPUs."""
+
 import csv
 import math
 import os
@@ -7,48 +9,52 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, NotRequired, TypedDict, get_args
+
+# --- Data model --------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
 class GPU:
-    def __init__(
-        self,
-        ID,
-        uuid,
-        load,
-        memoryTotal,
-        memoryUsed,
-        memoryFree,
-        driver,
-        gpu_name,
-        serial,
-        display_mode,
-        display_active,
-        temp_gpu,
-    ):
-        self.id = ID
-        self.uuid = uuid
-        self.load = load
-        self.memoryUtil = (
-            float(memoryUsed) / float(memoryTotal) if memoryTotal else float("nan")
-        )
-        self.memoryTotal = memoryTotal
-        self.memoryUsed = memoryUsed
-        self.memoryFree = memoryFree
-        self.driver = driver
-        self.name = gpu_name
-        self.serial = serial
-        self.display_mode = display_mode
-        self.display_active = display_active
-        self.temperature = temp_gpu
+    """Status of one GPU as reported by nvidia-smi.
+
+    Numeric fields are NaN when nvidia-smi reports them as unavailable
+    (e.g. "[N/A]" or "[Not Supported]"). Memory values are in MiB.
+    """
+
+    id: int
+    """Zero-based index of the GPU; can change at each boot."""
+    uuid: str
+    """Globally unique, immutable identifier of the GPU."""
+    load: float
+    """Fraction (0-1) of the last sample period a kernel was running."""
+    memoryTotal: float
+    memoryUsed: float
+    memoryFree: float
+    driver: str
+    """Installed NVIDIA display driver version."""
+    name: str
+    """Official product name."""
+    serial: str
+    """Board serial number ("[N/A]" on most consumer GPUs)."""
+    display_mode: str
+    """Whether a physical display is connected ("Enabled"/"Disabled")."""
+    display_active: str
+    """Whether a display is initialized on the GPU ("Enabled"/"Disabled")."""
+    temperature: float
+    """Core temperature in degrees Celsius."""
+
+    @property
+    def memoryUtil(self) -> float:
+        """Fraction (0-1) of memory in use; NaN if the total is 0 or unknown."""
+        if not self.memoryTotal:
+            return math.nan
+        return self.memoryUsed / self.memoryTotal
 
 
-def safeFloatCast(strNumber):
-    try:
-        number = float(strNumber)
-    except ValueError:
-        number = float("nan")
-    return number
-
+# --- nvidia-smi --------------------------------------------------------------
 
 NVIDIA_SMI_FIELDS = (
     "index",
@@ -152,149 +158,69 @@ def _parse_gpu_row(row: list[str]) -> GPU:
         temperature,
     ) = row
     return GPU(
-        int(index),
-        uuid,
-        safeFloatCast(utilization) / 100,
-        safeFloatCast(memory_total),
-        safeFloatCast(memory_used),
-        safeFloatCast(memory_free),
-        driver,
-        name,
-        serial,
-        display_mode,
-        display_active,
-        safeFloatCast(temperature),
+        id=int(index),
+        uuid=uuid,
+        load=_parse_float(utilization) / 100,
+        memoryTotal=_parse_float(memory_total),
+        memoryUsed=_parse_float(memory_used),
+        memoryFree=_parse_float(memory_free),
+        driver=driver,
+        name=name,
+        serial=serial,
+        display_mode=display_mode,
+        display_active=display_active,
+        temperature=_parse_float(temperature),
     )
 
 
-ORDERS = ("first", "last", "random", "load", "memory")
-"""Valid values for the `order` argument of `getAvailable`."""
+def _parse_float(text: str) -> float:
+    """Convert an nvidia-smi value to float; NaN for e.g. "[N/A]"."""
+    try:
+        return float(text)
+    except ValueError:
+        return math.nan
 
 
-def getAvailable(
-    order="first",
-    limit=1,
-    maxLoad=0.5,
-    maxMemory=0.5,
-    memoryFree=0,
-    includeNan=False,
-    excludeID=[],
-    excludeUUID=[],
-) -> list[int]:
-    # order = first | last | random | load | memory
-    #    first --> select the GPU with the lowest ID (DEFAULT)
-    #    last --> select the GPU with the highest ID
-    #    random --> select a random available GPU
-    #    load --> select the GPU with the lowest load
-    #    memory --> select the GPU with the most memory available
-    # limit = 1 (DEFAULT), 2, ..., Inf
-    #     Limit sets the upper limit for the number of GPUs to return. E.g. if limit = 2, but only one is available, only one is returned.
-    if order not in ORDERS:
-        raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
+# --- Selection ---------------------------------------------------------------
 
-    # Get device IDs, load and memory usage
-    GPUs = getGPUs()
+Order = Literal["first", "last", "random", "load", "memory"]
+"""How `getAvailable` ranks available GPUs."""
+ORDERS: tuple[Order, ...] = get_args(Order)
 
-    # Determine, which GPUs are available
-    GPUavailability = getAvailability(
-        GPUs,
-        maxLoad=maxLoad,
-        maxMemory=maxMemory,
-        memoryFree=memoryFree,
-        includeNan=includeNan,
-        excludeID=excludeID,
-        excludeUUID=excludeUUID,
-    )
-    availAbleGPUindex = [
-        idx for idx in range(len(GPUavailability)) if (GPUavailability[idx] == 1)
-    ]
-    # Discard unavailable GPUs
-    GPUs = [GPUs[g] for g in availAbleGPUindex]
-
-    # Sort available GPUs according to the order argument
-    if order == "first":
-        GPUs.sort(
-            key=lambda x: float("inf") if math.isnan(x.id) else x.id, reverse=False
-        )
-    elif order == "last":
-        GPUs.sort(
-            key=lambda x: float("-inf") if math.isnan(x.id) else x.id, reverse=True
-        )
-    elif order == "random":
-        GPUs = [GPUs[g] for g in random.sample(range(len(GPUs)), len(GPUs))]
-    elif order == "load":
-        GPUs.sort(
-            key=lambda x: float("inf") if math.isnan(x.load) else x.load, reverse=False
-        )
-    elif order == "memory":
-        GPUs.sort(
-            key=lambda x: float("inf") if math.isnan(x.memoryUtil) else x.memoryUtil,
-            reverse=False,
-        )
-
-    # Extract the number of desired GPUs, but limited to the total number of available GPUs
-    GPUs = GPUs[0 : min(limit, len(GPUs))]
-
-    # Extract the device IDs from the GPUs and return them
-    deviceIds = [gpu.id for gpu in GPUs]
-
-    return deviceIds
-
-
-# def getAvailability(GPUs, maxLoad = 0.5, maxMemory = 0.5, includeNan = False):
-#    # Determine, which GPUs are available
-#    GPUavailability = np.zeros(len(GPUs))
-#    for i in range(len(GPUs)):
-#        if (GPUs[i].load < maxLoad or (includeNan and np.isnan(GPUs[i].load))) and (GPUs[i].memoryUtil < maxMemory  or (includeNan and np.isnan(GPUs[i].memoryUtil))):
-#            GPUavailability[i] = 1
-
-
-def getAvailability(
-    GPUs,
-    maxLoad=0.5,
-    maxMemory=0.5,
-    memoryFree=0,
-    includeNan=False,
-    excludeID=[],
-    excludeUUID=[],
-) -> list[int]:
-    # Determine, which GPUs are available
-    GPUavailability = [
-        1
-        if (gpu.memoryFree >= memoryFree)
-        and (gpu.load < maxLoad or (includeNan and math.isnan(gpu.load)))
-        and (gpu.memoryUtil < maxMemory or (includeNan and math.isnan(gpu.memoryUtil)))
-        and ((gpu.id not in excludeID) and (gpu.uuid not in excludeUUID))
-        else 0
-        for gpu in GPUs
-    ]
-    return GPUavailability
+SORT_KEYS: dict[Order, Callable[[GPU], float]] = {
+    "first": lambda gpu: gpu.id,
+    "last": lambda gpu: -gpu.id,
+    "load": lambda gpu: _nan_last(gpu.load),
+    "memory": lambda gpu: _nan_last(gpu.memoryUtil),
+}
 
 
 def getFirstAvailable(
-    order="first",
-    maxLoad=0.5,
-    maxMemory=0.5,
-    attempts=1,
-    interval=900,
-    verbose=False,
-    includeNan=False,
-    excludeID=[],
-    excludeUUID=[],
-    memoryFree=0,
+    order: Order = "first",
+    maxLoad: float = 0.5,
+    maxMemory: float = 0.5,
+    attempts: int = 1,
+    interval: float = 900,
+    verbose: bool = False,
+    includeNan: bool = False,
+    excludeID: Collection[int] = (),
+    excludeUUID: Collection[str] = (),
+    memoryFree: float = 0,
 ) -> list[int]:
+    """Return a one-element list with the ID of the best available GPU.
+
+    Polls up to `attempts` times, sleeping `interval` seconds between polls.
+    The other arguments are as for `getAvailable`.
+
+    Raises:
+        ValueError: If `attempts` is less than 1 or `order` is invalid.
+        RuntimeError: If no GPU became available.
+    """
     if attempts < 1:
         raise ValueError(f"attempts must be at least 1, got {attempts}")
-    for i in range(attempts):
+    for attempt in range(1, attempts + 1):
         if verbose:
-            print(
-                "Attempting ("
-                + str(i + 1)
-                + "/"
-                + str(attempts)
-                + ") to locate available GPU."
-            )
-        # Get first available GPU
+            print(f"Attempting ({attempt}/{attempts}) to locate available GPU.")
         available = getAvailable(
             order=order,
             limit=1,
@@ -307,213 +233,253 @@ def getFirstAvailable(
         )
         if available:
             if verbose:
-                print("GPU " + str(available) + " located!")
+                print(f"GPU {available} located!")
             return available
-        # If this is not the last attempt, sleep for 'interval' seconds
-        if i != attempts - 1:
+        if attempt < attempts:
             time.sleep(interval)
     raise RuntimeError(
-        "Could not find an available GPU after "
-        + str(attempts)
-        + " attempts with "
-        + str(interval)
-        + " seconds interval."
+        f"Could not find an available GPU after {attempts} attempts "
+        f"with {interval} seconds interval."
     )
 
 
-def showUtilization(all=False, attrList=None, useOldCode=False) -> None:
-    GPUs = getGPUs()
+def getAvailable(
+    order: Order = "first",
+    limit: float = 1,
+    maxLoad: float = 0.5,
+    maxMemory: float = 0.5,
+    memoryFree: float = 0,
+    includeNan: bool = False,
+    excludeID: Collection[int] = (),
+    excludeUUID: Collection[str] = (),
+) -> list[int]:
+    """Return the IDs of available GPUs, ranked by `order`.
+
+    Args:
+        order: "first" (lowest ID), "last" (highest ID), "random", "load"
+            (lowest load first) or "memory" (lowest memory use first).
+        limit: Maximum number of IDs to return; may be `math.inf`.
+        maxLoad: See `getAvailability`.
+        maxMemory: See `getAvailability`.
+        memoryFree: See `getAvailability`.
+        includeNan: See `getAvailability`.
+        excludeID: See `getAvailability`.
+        excludeUUID: See `getAvailability`.
+
+    Raises:
+        ValueError: If `order` is not one of `ORDERS`.
+    """
+    if order not in ORDERS:
+        raise ValueError(f"order must be one of {ORDERS}, got {order!r}")
+    gpus = getGPUs()
+    availability = getAvailability(
+        gpus,
+        maxLoad=maxLoad,
+        maxMemory=maxMemory,
+        memoryFree=memoryFree,
+        includeNan=includeNan,
+        excludeID=excludeID,
+        excludeUUID=excludeUUID,
+    )
+    available = [gpu for gpu, ok in zip(gpus, availability, strict=True) if ok]
+    ranked = _rank(available, order)
+    return [gpu.id for gpu in ranked[: int(min(limit, len(ranked)))]]
+
+
+def getAvailability(
+    GPUs: Iterable[GPU],
+    maxLoad: float = 0.5,
+    maxMemory: float = 0.5,
+    memoryFree: float = 0,
+    includeNan: bool = False,
+    excludeID: Collection[int] = (),
+    excludeUUID: Collection[str] = (),
+) -> list[int]:
+    """Return 1 for each available GPU and 0 for each unavailable one.
+
+    Args:
+        GPUs: GPUs to check, e.g. from `getGPUs`.
+        maxLoad: Load (0-1) must be below this.
+        maxMemory: Memory use (0-1) must be below this.
+        memoryFree: Free memory in MiB must be at least this.
+        includeNan: Treat an unknown (NaN) load or memory use as acceptable.
+        excludeID: IDs of GPUs never considered available.
+        excludeUUID: UUIDs of GPUs never considered available.
+    """
+    return [
+        int(
+            gpu.memoryFree >= memoryFree
+            and _within(gpu.load, maxLoad, includeNan)
+            and _within(gpu.memoryUtil, maxMemory, includeNan)
+            and gpu.id not in excludeID
+            and gpu.uuid not in excludeUUID
+        )
+        for gpu in GPUs
+    ]
+
+
+def _rank(gpus: list[GPU], order: Order) -> list[GPU]:
+    """Return `gpus` sorted according to `order`."""
+    if order == "random":
+        return random.sample(gpus, len(gpus))
+    return sorted(gpus, key=SORT_KEYS[order])
+
+
+def _within(value: float, limit: float, include_nan: bool) -> bool:
+    """Return whether `value` is below `limit` (or NaN, if allowed)."""
+    return value < limit or (include_nan and math.isnan(value))
+
+
+def _nan_last(value: float) -> float:
+    """Sort key that puts NaN after every number."""
+    return math.inf if math.isnan(value) else value
+
+
+# --- Display -----------------------------------------------------------------
+
+
+class AttrSpec(TypedDict):
+    """One `showUtilization` column: a `GPU` attribute and how to show it."""
+
+    attr: str
+    """Name of the `GPU` attribute to show."""
+    name: str
+    """Column title."""
+    suffix: NotRequired[str]
+    """Appended to each value, e.g. "%"."""
+    precision: NotRequired[int]
+    """Digits after the decimal point for float values."""
+    transform: NotRequired[Callable[[Any], object]]
+    """Applied to the attribute value before formatting."""
+
+
+def _percent(fraction: float) -> float:
+    """Convert a 0-1 fraction to a percentage."""
+    return fraction * 100
+
+
+DEFAULT_ATTRS: tuple[tuple[AttrSpec, ...], ...] = (
+    (
+        {"attr": "id", "name": "ID"},
+        {
+            "attr": "load",
+            "name": "GPU",
+            "suffix": "%",
+            "transform": _percent,
+            "precision": 0,
+        },
+        {
+            "attr": "memoryUtil",
+            "name": "MEM",
+            "suffix": "%",
+            "transform": _percent,
+            "precision": 0,
+        },
+    ),
+)
+"""Columns shown by `showUtilization()`."""
+
+ALL_ATTRS: tuple[tuple[AttrSpec, ...], ...] = (
+    (
+        {"attr": "id", "name": "ID"},
+        {"attr": "name", "name": "Name"},
+        {"attr": "serial", "name": "Serial"},
+        {"attr": "uuid", "name": "UUID"},
+    ),
+    (
+        {"attr": "temperature", "name": "GPU temp.", "suffix": "C", "precision": 0},
+        {
+            "attr": "load",
+            "name": "GPU util.",
+            "suffix": "%",
+            "transform": _percent,
+            "precision": 0,
+        },
+        {
+            "attr": "memoryUtil",
+            "name": "Memory util.",
+            "suffix": "%",
+            "transform": _percent,
+            "precision": 0,
+        },
+    ),
+    (
+        {"attr": "memoryTotal", "name": "Memory total", "suffix": "MB", "precision": 0},
+        {"attr": "memoryUsed", "name": "Memory used", "suffix": "MB", "precision": 0},
+        {"attr": "memoryFree", "name": "Memory free", "suffix": "MB", "precision": 0},
+    ),
+    (
+        {"attr": "display_mode", "name": "Display mode"},
+        {"attr": "display_active", "name": "Display active"},
+    ),
+)
+"""Columns shown by `showUtilization(all=True)`."""
+
+
+def showUtilization(
+    all: bool = False, attrList: Sequence[Sequence[AttrSpec]] | None = None
+) -> None:
+    """Print a table of GPU status.
+
+    Args:
+        all: Show every attribute (`ALL_ATTRS`); overrides `attrList`.
+        attrList: Groups of columns to show; defaults to `DEFAULT_ATTRS`.
+    """
     if all:
-        if useOldCode:
-            print(
-                " ID | Name | Serial | UUID || GPU util. | Memory util. || Memory total | Memory used | Memory free || Display mode | Display active |"
-            )
-            print(
-                "------------------------------------------------------------------------------------------------------------------------------"
-            )
-            for gpu in GPUs:
-                print(
-                    f" {gpu.id:2d} | {gpu.name:s}  | {gpu.serial:s} | {gpu.uuid:s} || {gpu.load * 100:3.0f}% | {gpu.memoryUtil * 100:3.0f}% || {gpu.memoryTotal:.0f}MB | {gpu.memoryUsed:.0f}MB | {gpu.memoryFree:.0f}MB || {gpu.display_mode:s} | {gpu.display_active:s}"
-                )
-        else:
-            attrList = [
-                [
-                    {"attr": "id", "name": "ID"},
-                    {"attr": "name", "name": "Name"},
-                    {"attr": "serial", "name": "Serial"},
-                    {"attr": "uuid", "name": "UUID"},
-                ],
-                [
-                    {
-                        "attr": "temperature",
-                        "name": "GPU temp.",
-                        "suffix": "C",
-                        "transform": lambda x: x,
-                        "precision": 0,
-                    },
-                    {
-                        "attr": "load",
-                        "name": "GPU util.",
-                        "suffix": "%",
-                        "transform": lambda x: x * 100,
-                        "precision": 0,
-                    },
-                    {
-                        "attr": "memoryUtil",
-                        "name": "Memory util.",
-                        "suffix": "%",
-                        "transform": lambda x: x * 100,
-                        "precision": 0,
-                    },
-                ],
-                [
-                    {
-                        "attr": "memoryTotal",
-                        "name": "Memory total",
-                        "suffix": "MB",
-                        "precision": 0,
-                    },
-                    {
-                        "attr": "memoryUsed",
-                        "name": "Memory used",
-                        "suffix": "MB",
-                        "precision": 0,
-                    },
-                    {
-                        "attr": "memoryFree",
-                        "name": "Memory free",
-                        "suffix": "MB",
-                        "precision": 0,
-                    },
-                ],
-                [
-                    {"attr": "display_mode", "name": "Display mode"},
-                    {"attr": "display_active", "name": "Display active"},
-                ],
-            ]
+        attrList = ALL_ATTRS
+    elif attrList is None:
+        attrList = DEFAULT_ATTRS
+    for line in _format_table(getGPUs(), attrList):
+        print(line)
 
-    else:
-        if useOldCode:
-            print(" ID  GPU  MEM")
-            print("--------------")
-            for gpu in GPUs:
-                print(
-                    f" {gpu.id:2d} {gpu.load * 100:3.0f}% {gpu.memoryUtil * 100:3.0f}%"
-                )
-        elif attrList is None:
-            # if `attrList` was not specified, use the default one
-            attrList = [
-                [
-                    {"attr": "id", "name": "ID"},
-                    {
-                        "attr": "load",
-                        "name": "GPU",
-                        "suffix": "%",
-                        "transform": lambda x: x * 100,
-                        "precision": 0,
-                    },
-                    {
-                        "attr": "memoryUtil",
-                        "name": "MEM",
-                        "suffix": "%",
-                        "transform": lambda x: x * 100,
-                        "precision": 0,
-                    },
-                ],
-            ]
 
-    if not useOldCode:
-        if attrList is not None:
-            headerString = ""
-            GPUstrings = [""] * len(GPUs)
-            for attrGroup in attrList:
-                # print(attrGroup)
-                for attrDict in attrGroup:
-                    headerString = headerString + "| " + attrDict["name"] + " "
-                    headerWidth = len(attrDict["name"])
-                    minWidth = len(attrDict["name"])
+def _format_table(
+    gpus: Sequence[GPU], attr_groups: Sequence[Sequence[AttrSpec]]
+) -> list[str]:
+    """Return the header, a separator and one row per GPU."""
+    header = ""
+    rows = [""] * len(gpus)
+    for group in attr_groups:
+        for spec in group:
+            title, cells = _format_column(gpus, spec)
+            header += f"| {title} "
+            rows = [f"{row}| {cell} " for row, cell in zip(rows, cells, strict=True)]
+        header += "|"
+        rows = [f"{row}|" for row in rows]
+    return [header, "-" * len(header), *rows]
 
-                    attrPrecision = (
-                        "." + str(attrDict["precision"])
-                        if ("precision" in attrDict.keys())
-                        else ""
-                    )
-                    attrSuffix = (
-                        str(attrDict["suffix"]) if ("suffix" in attrDict.keys()) else ""
-                    )
-                    attrTransform = (
-                        attrDict["transform"]
-                        if ("transform" in attrDict.keys())
-                        else lambda x: x
-                    )
-                    for gpu in GPUs:
-                        attr = getattr(gpu, attrDict["attr"])
 
-                        attr = attrTransform(attr)
+def _format_column(gpus: Sequence[GPU], spec: AttrSpec) -> tuple[str, list[str]]:
+    """Return the padded title and cells of one column.
 
-                        if isinstance(attr, float):
-                            attrStr = ("{0:" + attrPrecision + "f}").format(attr)
-                        elif isinstance(attr, int):
-                            attrStr = f"{attr:d}"
-                        elif isinstance(attr, str):
-                            attrStr = attr
-                        elif sys.version_info[0] == 2:
-                            if isinstance(attr, unicode):
-                                attrStr = attr.encode("ascii", "ignore")
-                        else:
-                            raise TypeError(
-                                "Unhandled object type ("
-                                + str(type(attr))
-                                + ") for attribute '"
-                                + attrDict["name"]
-                                + "'"
-                            )
+    Numbers are right-aligned and strings left-aligned; the suffix follows the
+    padding.
+    """
+    suffix = str(spec.get("suffix", ""))
+    precision = f".{spec['precision']}" if "precision" in spec else ""
+    transform = spec.get("transform", _identity)
+    values = [transform(getattr(gpu, spec["attr"])) for gpu in gpus]
+    texts = [_format_value(value, precision, spec["name"]) for value in values]
+    width = max([len(spec["name"]), *(len(text) + len(suffix) for text in texts)])
+    value_width = width - len(suffix)
+    cells = [
+        (text.ljust if isinstance(value, str) else text.rjust)(value_width) + suffix
+        for text, value in zip(texts, values, strict=True)
+    ]
+    return spec["name"].ljust(width), cells
 
-                        attrStr += attrSuffix
 
-                        minWidth = max(minWidth, len(attrStr))
+def _format_value(value: object, precision: str, title: str) -> str:
+    """Format a float, int or str cell value without padding."""
+    if isinstance(value, float):
+        return f"{value:{precision}f}"
+    if isinstance(value, int):
+        return f"{value:d}"
+    if isinstance(value, str):
+        return value
+    raise TypeError(f"Unhandled object type ({type(value)}) for attribute '{title}'")
 
-                    headerString += " " * max(0, minWidth - headerWidth)
 
-                    minWidthStr = str(minWidth - len(attrSuffix))
-
-                    for gpuIdx, gpu in enumerate(GPUs):
-                        attr = getattr(gpu, attrDict["attr"])
-
-                        attr = attrTransform(attr)
-
-                        if isinstance(attr, float):
-                            attrStr = (
-                                "{0:" + minWidthStr + attrPrecision + "f}"
-                            ).format(attr)
-                        elif isinstance(attr, int):
-                            attrStr = ("{0:" + minWidthStr + "d}").format(attr)
-                        elif isinstance(attr, str):
-                            attrStr = ("{0:" + minWidthStr + "s}").format(attr)
-                        elif sys.version_info[0] == 2:
-                            if isinstance(attr, unicode):
-                                attrStr = ("{0:" + minWidthStr + "s}").format(
-                                    attr.encode("ascii", "ignore")
-                                )
-                        else:
-                            raise TypeError(
-                                "Unhandled object type ("
-                                + str(type(attr))
-                                + ") for attribute '"
-                                + attrDict["name"]
-                                + "'"
-                            )
-
-                        attrStr += attrSuffix
-
-                        GPUstrings[gpuIdx] += "| " + attrStr + " "
-
-                headerString = headerString + "|"
-                for gpuIdx, gpu in enumerate(GPUs):
-                    GPUstrings[gpuIdx] += "|"
-
-            headerSpacingString = "-" * len(headerString)
-            print(headerString)
-            print(headerSpacingString)
-            for GPUstring in GPUstrings:
-                print(GPUstring)
+def _identity(value: object) -> object:
+    """Return `value` unchanged."""
+    return value
