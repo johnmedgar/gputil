@@ -1,6 +1,6 @@
 [project]
 name = "gputil"
-version = "1.4.0"
+version = "2.0.0"
 description = "GPUtil is a Python module for getting the GPU status from NVIDIA GPUs using nvidia-smi. A modernized version of a package developed by Anders Krogh Mortensen (github.com/anderskm/gputil)."
 readme = "README.md"
 authors = [
