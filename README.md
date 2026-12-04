@@ -45,6 +45,7 @@ Tested on CUDA driver version 390.77 Python 2.7 and 3.5.
    3. In the newly opened python console, type:
       ```python
       import gputil
+
       gputil.showUtilization()
       ```
    4. Your output should look something like following, depending on your number of GPUs and their current usage:
@@ -78,6 +79,7 @@ Tested on CUDA driver version 390.77 Python 2.7 and 3.5.
    3. In the newly opened python console, type:
       ```python
       import gputil
+
       gputil.showUtilization()
       ```
    4. Your output should look something like following, depending on your number of GPUs and their current usage:
@@ -100,7 +102,15 @@ Once included all functions are available. The functions along with a short desc
 ### Main functions
 
 ```python
-deviceIDs = GPUtil.getAvailable(order = 'first', limit = 1, maxLoad = 0.5, maxMemory = 0.5, includeNan=False, excludeID=[], excludeUUID=[])
+deviceIDs = GPUtil.getAvailable(
+    order="first",
+    limit=1,
+    maxLoad=0.5,
+    maxMemory=0.5,
+    includeNan=False,
+    excludeID=[],
+    excludeUUID=[],
+)
 ```
 Returns a list ids of available GPUs. Availablity is determined based on current memory usage and load. The order, maximum number of devices, their maximum load and maximum memory consumption are determined by the input arguments.
 
@@ -121,7 +131,9 @@ Returns a list ids of available GPUs. Availablity is determined based on current
   * deviceIDs - list of all available GPU device ids. A GPU is considered available, if the current load and memory usage is less than `maxLoad` and `maxMemory`, respectively. The list is ordered according to `order`. The maximum number of returned device ids is limited by `limit`.
 
 ```python
-deviceID = GPUtil.getFirstAvailable(order = 'first', maxLoad=0.5, maxMemory=0.5, attempts=1, interval=900, verbose=False)
+deviceID = GPUtil.getFirstAvailable(
+    order="first", maxLoad=0.5, maxMemory=0.5, attempts=1, interval=900, verbose=False
+)
 ```
 Returns the first avaiable GPU. Availablity is determined based on current memory usage and load, and the ordering is determined by the specified order.
 If no available GPU is found, an error is thrown.
@@ -180,7 +192,9 @@ GPUs = GPUtil.getGPUs()
   * `GPUs` - list of all GPUs. Each `GPU` corresponds to one GPU in the computer and contains a device id, relative load and relative memory usage.
 
 ```python
-GPUavailability = GPUtil.getAvailability(GPUs, maxLoad = 0.5, maxMemory = 0.5, includeNan=False, excludeID=[], excludeUUID=[])
+GPUavailability = GPUtil.getAvailability(
+    GPUs, maxLoad=0.5, maxMemory=0.5, includeNan=False, excludeID=[], excludeUUID=[]
+)
 ```
 Given a list of `GPUs` (see `GPUtil.getGPUs()`), return a equally sized list of ones and zeroes indicating which corresponding GPUs are available.
 
@@ -223,7 +237,6 @@ caffe.set_mode_gpu()
 caffe.set_device(DEVICE_ID)
 
 # Initialize your network here
-
 ```
 
 **Note:** At the time of writing this example, the Caffe Python wrapper only supports 1 GPU, although the underlying code supports multiple GPUs.
@@ -254,9 +267,9 @@ DEVICE_ID = DEVICE_ID_LIST[0]  # grab first element from list
 os.environ["CUDA_VISIBLE_DEVICES"] = str(DEVICE_ID)
 
 # Since all other GPUs are masked out, the first available GPU will now be identified as GPU:0
-device = '/gpu:0'
-print('Device ID (unmasked): ' + str(DEVICE_ID))
-print('Device ID (masked): ' + str(0))
+device = "/gpu:0"
+print("Device ID (unmasked): " + str(DEVICE_ID))
+print("Device ID (masked): " + str(0))
 
 # Run a minimum working example on the selected GPU
 # Start a session
@@ -267,8 +280,7 @@ with tf.Session() as sess:
         a = tf.constant(12)
         b = tf.constant(30)
         result = sess.run(a + b)
-        print('a+b=' + str(result))
-
+        print("a+b=" + str(result))
 ```
 
 Your output should look something like the code block below. Notice how only one of the GPUs are found and created as a tensorflow device.

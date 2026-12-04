@@ -39,6 +39,14 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 88
 
+[tool.ruff.lint.per-file-ignores]
+# TODO: Remove as the legacy module is cleaned up (modernization Phases 2-3).
+"src/gputil/GPUtil.py" = ["B006", "F821", "N999", "SIM102", "SIM118", "UP036"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+xfail_strict = true
+
 [tool.mypy]
 files = ["src", "tests"]
 strict = true
