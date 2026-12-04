@@ -6,7 +6,7 @@ import pytest
 from helpers import SetSmiOutput, smi_output, smi_row
 
 import gputil
-import gputil.GPUtil as core
+import gputil._core as core
 
 # Loads 30/10/20 % and memory use 10/30/20 %, all under the default limits.
 ROWS = (

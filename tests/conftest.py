@@ -3,7 +3,7 @@
 import pytest
 from helpers import SetSmiOutput
 
-import gputil.GPUtil as core
+import gputil._core as core
 
 
 @pytest.fixture

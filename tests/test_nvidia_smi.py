@@ -11,7 +11,7 @@ import pytest
 from helpers import SetSmiOutput, smi_output, smi_row
 
 import gputil
-import gputil.GPUtil as core
+import gputil._core as core
 
 CREATE_NO_WINDOW = 0x08000000
 """Win32 process creation flag that suppresses the console window."""

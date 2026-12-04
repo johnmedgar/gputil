@@ -2,7 +2,7 @@
 
 from importlib.metadata import version
 
-from .GPUtil import (
+from ._core import (
     GPU,
     getAvailability,
     getAvailable,
