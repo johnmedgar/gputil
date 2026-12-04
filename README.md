@@ -1,4 +1,5 @@
-# gputil
+# `gputil` | GPU monitoring utility
+[![CI](https://github.com/johnmedgar/gputil/actions/workflows/ci.yml/badge.svg)](https://github.com/johnmedgar/gputil/actions/workflows/ci.yml)
 
 `gputil` reports the status of NVIDIA GPUs using `nvidia-smi` and picks available
 GPUs by load and memory use. It was written with deep-learning GPU selection in
